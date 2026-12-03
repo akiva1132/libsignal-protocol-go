@@ -529,3 +529,9 @@ func (s *State) structure() *StateStructure {
 		SessionVersion:       s.sessionVersion,
 	}
 }
+
+// Clone returns an independent copy of the state, so a decryption attempt can
+// ratchet it without touching the stored one until the attempt succeeds.
+func (s *State) Clone() (*State, error) {
+	return NewStateFromStructure(s.structure(), s.serializer)
+}

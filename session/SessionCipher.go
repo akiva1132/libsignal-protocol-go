@@ -249,41 +249,39 @@ func (d *Cipher) DecryptWithKey(ctx context.Context, ciphertextMessage *protocol
 // DecryptWithRecord decrypts the given message using the given session record.
 func (d *Cipher) DecryptWithRecord(ctx context.Context, sessionRecord *record.Session, ciphertext *protocol.SignalMessage) ([]byte, *message.Keys, error) {
 	logger.Debug("Decrypting ciphertext with record: ", sessionRecord)
-	previousStates := sessionRecord.PreviousSessionStates()
-	sessionState := sessionRecord.SessionState()
 
-	// Try and decrypt the message with the current session state.
-	plaintext, messageKeys, err := d.DecryptWithState(ctx, sessionState, ciphertext)
-
-	// If we received an error using the current session state, loop
-	// through all previous states.
-	if errors.Is(err, signalerror.ErrOldCounter) {
-		return nil, nil, err
-	} else if err != nil {
-		logger.Warning(err)
-		for i, state := range previousStates {
-			// Try decrypting the message with previous states
-			plaintext, messageKeys, err = d.DecryptWithState(ctx, state, ciphertext)
-			if errors.Is(err, signalerror.ErrOldCounter) {
-				return nil, nil, err
-			} else if err != nil {
-				continue
-			}
-
-			// If successful, remove and promote the state.
-			previousStates = append(previousStates[:i], previousStates[i+1:]...)
-			sessionRecord.PromoteState(state)
-
-			return plaintext, messageKeys, nil
-		}
-
-		return nil, nil, signalerror.ErrNoValidSessions
+	// Every attempt runs on a copy of the state. A failed attempt still ratchets
+	// the state it tried (a new receiver chain, a new root key and a new sender
+	// chain), and the record is stored whenever any state succeeds, so trying
+	// the stored states in place writes the failed attempts' garbage into every
+	// state tried before the one that worked.
+	sessionState, err := sessionRecord.SessionState().Clone()
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to copy session state: %w", err)
 	}
-
-	// If decryption was successful, set the session state and return the plain text.
-	sessionRecord.SetState(sessionState)
-
-	return plaintext, messageKeys, nil
+	plaintext, messageKeys, err := d.DecryptWithState(ctx, sessionState, ciphertext)
+	if err == nil {
+		sessionRecord.SetState(sessionState)
+		return plaintext, messageKeys, nil
+	} else if errors.Is(err, signalerror.ErrOldCounter) {
+		return nil, nil, err
+	}
+	logger.Warning(err)
+	for i, previous := range sessionRecord.PreviousSessionStates() {
+		state, cloneErr := previous.Clone()
+		if cloneErr != nil {
+			continue
+		}
+		plaintext, messageKeys, err = d.DecryptWithState(ctx, state, ciphertext)
+		if errors.Is(err, signalerror.ErrOldCounter) {
+			return nil, nil, err
+		} else if err != nil {
+			continue
+		}
+		sessionRecord.PromotePreviousState(i, state)
+		return plaintext, messageKeys, nil
+	}
+	return nil, nil, signalerror.ErrNoValidSessions
 }
 
 // DecryptWithState decrypts the given message with the given session state.
