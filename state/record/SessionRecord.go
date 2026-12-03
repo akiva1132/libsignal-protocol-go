@@ -195,3 +195,13 @@ func (r *Session) Structure() *SessionStructure {
 		PreviousStates: previousStates,
 	}
 }
+
+// PromotePreviousState replaces the previous state at index i with promoted and
+// makes it the current state, archiving the current one. The state at i is
+// removed from the archive rather than left there next to its promoted copy.
+func (r *Session) PromotePreviousState(i int, promoted *State) {
+	previous := make([]*State, 0, len(r.previousStates))
+	previous = append(previous, r.previousStates[:i]...)
+	r.previousStates = append(previous, r.previousStates[i+1:]...)
+	r.PromoteState(promoted)
+}
