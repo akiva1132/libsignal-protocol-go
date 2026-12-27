@@ -6,7 +6,17 @@ import (
 	"go.mau.fi/libsignal/util/bytehelper"
 )
 
-const maxMessageKeys = 2000
+// maxMessageKeys is how many keys of messages that were skipped are kept, in
+// case those messages still arrive. The whole record is decoded and written
+// again for every message of its sender, so each kept key makes every later
+// message dearer: with 2000 of them a message costs about 9ms of CPU, against
+// 0.5ms with none, and a receiver that is late, and so skips messages, falls
+// further behind. The server redelivers only the latest messages of a group,
+// about 120, so keys older than these are never used.
+//
+// It is not how far a message may be ahead of the last one (that is in
+// GroupCipher), which stays 2000.
+const maxMessageKeys = 256
 
 // SenderKeyStateSerializer is an interface for serializing and deserializing
 // a Signal State into bytes. An implementation of this interface should be
@@ -33,7 +43,7 @@ func NewSenderKeyState(keyID uint32, iteration uint32, chainKey []byte,
 	signatureKey *ecc.ECKeyPair, serializer SenderKeyStateSerializer) *SenderKeyState {
 
 	return &SenderKeyState{
-		keys:           make([]*ratchet.SenderMessageKey, 0, maxMessageKeys/2),
+		keys:           make([]*ratchet.SenderMessageKey, 0),
 		keyID:          keyID,
 		senderChainKey: ratchet.NewSenderChainKey(iteration, chainKey),
 		signingKeyPair: signatureKey,
@@ -48,7 +58,7 @@ func NewSenderKeyStateFromPublicKey(keyID uint32, iteration uint32, chainKey []b
 	keyPair := ecc.NewECKeyPair(signatureKey, nil)
 
 	return &SenderKeyState{
-		keys:           make([]*ratchet.SenderMessageKey, 0, maxMessageKeys/2),
+		keys:           make([]*ratchet.SenderMessageKey, 0),
 		keyID:          keyID,
 		senderChainKey: ratchet.NewSenderChainKey(iteration, chainKey),
 		signingKeyPair: keyPair,
@@ -69,10 +79,15 @@ func NewSenderKeyStateFromStructure(structure *SenderKeyStateStructure,
 	}
 	signingKeyPrivate := ecc.NewDjbECPrivateKey(bytehelper.SliceToArray(structure.SigningKeyPrivate))
 
-	// Build our sender message keys from structure
-	senderMessageKeys := make([]*ratchet.SenderMessageKey, len(structure.Keys))
-	for i := range structure.Keys {
-		senderMessageKeys[i] = ratchet.NewSenderMessageKeyFromStruct(structure.Keys[i])
+	// Build our sender message keys from structure. A record stored when more
+	// keys were kept loses its oldest ones here.
+	keys := structure.Keys
+	if len(keys) > maxMessageKeys {
+		keys = keys[len(keys)-maxMessageKeys:]
+	}
+	senderMessageKeys := make([]*ratchet.SenderMessageKey, len(keys))
+	for i := range keys {
+		senderMessageKeys[i] = ratchet.NewSenderMessageKeyFromStruct(keys[i])
 	}
 
 	// Build our state object.
